@@ -61,7 +61,6 @@
     "d /var/lib/wot-release-docker 0700 wot-release wot-release -"
     # Lesbar fuer alle: Caddy haengt das Verzeichnis nur lesend ein.
     "d /srv/artifacts 0755 artifacts artifacts -"
-    "d /srv/duernau 0755 duernau duernau -"
   ];
 
   # Spiegel der Claude-Artefakte (Anton, 26.11.2026): Jede Seite, die
@@ -127,6 +126,10 @@
   # dort voll (Daten wie Dateianzahl) und nimmt den uebrigen Diensten auf
   # dem gemeinsamen Wurzeldateisystem nichts weg. Die Datei ist duenn
   # angelegt und belegt nur, was hochgeladen wurde.
+  # Schlaegt das Einhaengen fehl (nofail), bleibt nur der leere
+  # Einhaengepunkt: er gehoert root, bewusst ohne tmpfiles-Regel, und das
+  # Upload-Skript lehnt dann zusaetzlich ab. Beschreibbar fuer duernau ist
+  # allein das Wurzelverzeichnis im Abbild (root_owner unten).
   systemd.services.duernau-abbild = {
     description = "Begrenztes Dateisystem fuer /srv/duernau anlegen";
     before = [ "srv-duernau.mount" ];
@@ -193,6 +196,12 @@
               exit 1
               ;;
           "rsync --server "*)
+              # Ohne eingehaengtes Abbild laege das Ziel auf dem gemeinsamen
+              # Wurzeldateisystem, ohne Speichergrenze.
+              if ! ${pkgs.util-linux}/bin/mountpoint -q /srv/duernau; then
+                  echo "Ziel nicht eingehaengt, Upload abgelehnt."
+                  exit 1
+              fi
               exec ${pkgs.rrsync}/bin/rrsync -wo -munge /srv/duernau
               ;;
           *)
