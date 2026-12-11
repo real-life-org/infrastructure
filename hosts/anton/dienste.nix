@@ -61,6 +61,7 @@
     "d /var/lib/wot-release-docker 0700 wot-release wot-release -"
     # Lesbar fuer alle: Caddy haengt das Verzeichnis nur lesend ein.
     "d /srv/artifacts 0755 artifacts artifacts -"
+    "d /srv/duernau 0755 duernau duernau -"
   ];
 
   # Spiegel der Claude-Artefakte (Anton, 26.11.2026): Jede Seite, die
@@ -106,6 +107,46 @@
               ;;
           *)
               echo "Nur rsync erlaubt: rsync seite.html artifacts@<host>:"
+              exit 1
+              ;;
+      esac
+    '';
+  };
+
+  # Test-Ansicht der Duernauer Webseiten (Anton, 12.12.2026): Die CI von
+  # git.labs.ooo/duernau/webseiten baut die Seiten und legt sie per rsync
+  # hier ab; Caddy liefert sie statisch aus. Gleiches Muster wie beim
+  # Artefakt-Spiegel: eigener Nutzer ohne docker-Gruppe, Schluessel darf nur
+  # schreiben und nur in /srv/duernau. Loeschen ist hier erlaubt, damit
+  # entfernte Seiten auch aus der Test-Ansicht verschwinden. Der private
+  # Schluessel liegt als CI-Variable auf dem fremden GitLab; mehr als diese
+  # Test-Ansicht zu ueberschreiben kann er nicht.
+  users.users.duernau = {
+    isSystemUser = true;
+    group = "duernau";
+    home = "/var/empty";
+    createHome = false;
+    useDefaultShell = true;
+    openssh.authorizedKeys.keys = [
+      "restrict,command=\"/etc/ssh/rsync-duernau.sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICxJDnn7F3hTy1dQh2eXPqAtw9KR1qdpI4zbc+JFB6D/ duernau-webseiten-ci"
+    ];
+  };
+  users.groups.duernau = { };
+
+  environment.etc."ssh/rsync-duernau.sh" = {
+    mode = "0755";
+    text = ''
+      #!/bin/sh
+      case "$SSH_ORIGINAL_COMMAND" in
+          "rsync --server --sender "*)
+              echo "Nur schreiben erlaubt."
+              exit 1
+              ;;
+          "rsync --server "*)
+              exec ${pkgs.rrsync}/bin/rrsync -wo -munge /srv/duernau
+              ;;
+          *)
+              echo "Nur rsync erlaubt."
               exit 1
               ;;
       esac
