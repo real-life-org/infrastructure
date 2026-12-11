@@ -111,4 +111,104 @@
       esac
     '';
   };
+
+  # Test-Ansicht der Duernauer Webseiten (Anton, 12.12.2026): Die CI von
+  # git.labs.ooo/duernau/webseiten baut die Seiten und legt sie per rsync
+  # hier ab; Caddy liefert sie statisch aus. Gleiches Muster wie beim
+  # Artefakt-Spiegel: eigener Nutzer ohne docker-Gruppe, Schluessel darf nur
+  # schreiben und nur in /srv/duernau. Loeschen ist hier erlaubt, damit
+  # entfernte Seiten auch aus der Test-Ansicht verschwinden. Der private
+  # Schluessel liegt als CI-Variable auf dem fremden GitLab; mehr als diese
+  # Test-Ansicht zu ueberschreiben kann er nicht.
+  #
+  # Speichergrenze: /srv/duernau ist ein eigenes ext4-Dateisystem in einer
+  # Abbild-Datei von 1 GiB. Ein zu grosser oder fehlerhafter Build laeuft
+  # dort voll (Daten wie Dateianzahl) und nimmt den uebrigen Diensten auf
+  # dem gemeinsamen Wurzeldateisystem nichts weg. Die Datei ist duenn
+  # angelegt und belegt nur, was hochgeladen wurde.
+  # Schlaegt das Einhaengen fehl (nofail), bleibt nur der leere
+  # Einhaengepunkt: er gehoert root, bewusst ohne tmpfiles-Regel, und das
+  # Upload-Skript lehnt dann zusaetzlich ab. Beschreibbar fuer duernau ist
+  # allein das Wurzelverzeichnis im Abbild (root_owner unten).
+  systemd.services.duernau-abbild = {
+    description = "Begrenztes Dateisystem fuer /srv/duernau anlegen";
+    before = [ "srv-duernau.mount" ];
+    unitConfig.ConditionPathExists = "!/var/lib/duernau.img";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    path = [ pkgs.coreutils pkgs.e2fsprogs ];
+    # root_owner: das Wurzelverzeichnis des neuen Dateisystems gehoert gleich
+    # dem Upload-Nutzer. Erst unter anderem Namen bauen, dann umbenennen,
+    # damit ein abgebrochener Lauf kein halbes Abbild hinterlaesst.
+    script = ''
+      truncate -s 1G /var/lib/duernau.img.neu
+      mkfs.ext4 -q -L duernau \
+        -E root_owner=$(id -u duernau):$(id -g duernau) /var/lib/duernau.img.neu
+      mv /var/lib/duernau.img.neu /var/lib/duernau.img
+    '';
+  };
+
+  fileSystems."/srv/duernau" = {
+    device = "/var/lib/duernau.img";
+    fsType = "ext4";
+    # nofail: fehlt das Abbild, startet der Host trotzdem.
+    options = [
+      "loop"
+      "nofail"
+      "nosuid"
+      "nodev"
+      "noexec"
+      "x-systemd.requires=duernau-abbild.service"
+      "x-systemd.after=duernau-abbild.service"
+    ];
+  };
+
+  # Caddy haengt /srv/duernau in seinen Container ein. Startete Docker vor
+  # dem Einhaengen, saehe der Container das leere Verzeichnis darunter.
+  # Nur Reihenfolge und Wunsch, keine harte Abhaengigkeit: ein kaputtes
+  # Abbild darf Docker nicht am Start hindern.
+  systemd.services.docker = {
+    after = [ "srv-duernau.mount" ];
+    wants = [ "srv-duernau.mount" ];
+  };
+
+  users.users.duernau = {
+    isSystemUser = true;
+    group = "duernau";
+    home = "/var/empty";
+    createHome = false;
+    useDefaultShell = true;
+    openssh.authorizedKeys.keys = [
+      "restrict,command=\"/etc/ssh/rsync-duernau.sh\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICxJDnn7F3hTy1dQh2eXPqAtw9KR1qdpI4zbc+JFB6D/ duernau-webseiten-ci"
+    ];
+  };
+  users.groups.duernau = { };
+
+  environment.etc."ssh/rsync-duernau.sh" = {
+    mode = "0755";
+    text = ''
+      #!/bin/sh
+      case "$SSH_ORIGINAL_COMMAND" in
+          "rsync --server --sender "*)
+              echo "Nur schreiben erlaubt."
+              exit 1
+              ;;
+          "rsync --server "*)
+              # Ohne eingehaengtes Abbild laege das Ziel auf dem gemeinsamen
+              # Wurzeldateisystem, ohne Speichergrenze.
+              if ! ${pkgs.util-linux}/bin/mountpoint -q /srv/duernau; then
+                  echo "Ziel nicht eingehaengt, Upload abgelehnt."
+                  exit 1
+              fi
+              exec ${pkgs.rrsync}/bin/rrsync -wo -munge /srv/duernau
+              ;;
+          *)
+              echo "Nur rsync erlaubt."
+              exit 1
+              ;;
+      esac
+    '';
+  };
 }
