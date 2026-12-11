@@ -121,6 +121,56 @@
   # entfernte Seiten auch aus der Test-Ansicht verschwinden. Der private
   # Schluessel liegt als CI-Variable auf dem fremden GitLab; mehr als diese
   # Test-Ansicht zu ueberschreiben kann er nicht.
+  #
+  # Speichergrenze: /srv/duernau ist ein eigenes ext4-Dateisystem in einer
+  # Abbild-Datei von 1 GiB. Ein zu grosser oder fehlerhafter Build laeuft
+  # dort voll (Daten wie Dateianzahl) und nimmt den uebrigen Diensten auf
+  # dem gemeinsamen Wurzeldateisystem nichts weg. Die Datei ist duenn
+  # angelegt und belegt nur, was hochgeladen wurde.
+  systemd.services.duernau-abbild = {
+    description = "Begrenztes Dateisystem fuer /srv/duernau anlegen";
+    before = [ "srv-duernau.mount" ];
+    unitConfig.ConditionPathExists = "!/var/lib/duernau.img";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    path = [ pkgs.coreutils pkgs.e2fsprogs ];
+    # root_owner: das Wurzelverzeichnis des neuen Dateisystems gehoert gleich
+    # dem Upload-Nutzer. Erst unter anderem Namen bauen, dann umbenennen,
+    # damit ein abgebrochener Lauf kein halbes Abbild hinterlaesst.
+    script = ''
+      truncate -s 1G /var/lib/duernau.img.neu
+      mkfs.ext4 -q -L duernau \
+        -E root_owner=$(id -u duernau):$(id -g duernau) /var/lib/duernau.img.neu
+      mv /var/lib/duernau.img.neu /var/lib/duernau.img
+    '';
+  };
+
+  fileSystems."/srv/duernau" = {
+    device = "/var/lib/duernau.img";
+    fsType = "ext4";
+    # nofail: fehlt das Abbild, startet der Host trotzdem.
+    options = [
+      "loop"
+      "nofail"
+      "nosuid"
+      "nodev"
+      "noexec"
+      "x-systemd.requires=duernau-abbild.service"
+      "x-systemd.after=duernau-abbild.service"
+    ];
+  };
+
+  # Caddy haengt /srv/duernau in seinen Container ein. Startete Docker vor
+  # dem Einhaengen, saehe der Container das leere Verzeichnis darunter.
+  # Nur Reihenfolge und Wunsch, keine harte Abhaengigkeit: ein kaputtes
+  # Abbild darf Docker nicht am Start hindern.
+  systemd.services.docker = {
+    after = [ "srv-duernau.mount" ];
+    wants = [ "srv-duernau.mount" ];
+  };
+
   users.users.duernau = {
     isSystemUser = true;
     group = "duernau";
